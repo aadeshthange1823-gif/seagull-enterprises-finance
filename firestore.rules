@@ -1,0 +1,572 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+    function isOptInt(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+    function isValidCategory(cat) {
+      return cat in ['VEHICLE_MORTGAGE', 'PROPERTY_LOCK_KEY', 'PERSONAL_FINANCE', 'PRIVATE_FINANCE'];
+    }
+    function isValidRole(role) {
+      return role in ['ADMIN', 'EMPLOYEE'];
+    }
+    function isVerifiedEmail(email) {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == email;
+    }
+    function memberPath(uid) {
+      return /databases/$(database)/documents/members/$(uid);
+    }
+    function hasMemberDoc() {
+      return isSignedIn() && exists(memberPath(request.auth.uid));
+    }
+    function memberData() {
+      return get(memberPath(request.auth.uid)).data;
+    }
+    function isActiveMember() {
+      return hasMemberDoc() && memberData().active == true;
+    }
+    function isAdmin() {
+      return isActiveMember() && memberData().role == 'ADMIN';
+    }
+    function canGenerateAgreement() {
+      return isAdmin() || (isActiveMember() && memberData().canGenerateAgreement == true);
+    }
+    function canEditOwnVisits() {
+      return isAdmin() || (isActiveMember() && memberData().canEditOwnVisits == true);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidOrgConfig(data) {
+      return isStr(data.orgName, 2, 120) &&
+             isStr(data.publicName, 2, 100) &&
+             isStr(data.contactPhone, 6, 20) &&
+             isStr(data.ownerUid, 1, 128) &&
+             isStr(data.ownerEmail, 3, 160) &&
+             data.setupComplete is bool &&
+             isOptInt(data, 'officeStartHour', 0, 23) &&
+             isOptInt(data, 'officeStartMinute', 0, 59) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMember(data) {
+      return isStr(data.uid, 1, 128) &&
+             isOptStr(data, 'inviteKey', 160) &&
+             isStr(data.staffCode, 1, 30) &&
+             isStr(data.fullName, 2, 100) &&
+             isStr(data.username, 2, 50) &&
+             isStr(data.email, 3, 160) &&
+             isOptStr(data, 'phone', 20) &&
+             isValidRole(data.role) &&
+             isOptStr(data, 'designation', 80) &&
+             data.fieldEmployee is bool &&
+             data.canGenerateAgreement is bool &&
+             data.canEditOwnVisits is bool &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStaffDirectory(data) {
+      return isStr(data.staffCode, 1, 30) &&
+             isStr(data.fullName, 2, 100) &&
+             isStr(data.username, 2, 50) &&
+             isStr(data.email, 3, 160) &&
+             isOptStr(data, 'phone', 20) &&
+             isValidRole(data.role) &&
+             isOptStr(data, 'designation', 80) &&
+             data.fieldEmployee is bool &&
+             data.canGenerateAgreement is bool &&
+             data.canEditOwnVisits is bool &&
+             data.active is bool &&
+             isOptStr(data, 'linkedUid', 128) &&
+             isOptStr(data, 'notes', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCustomer(data) {
+      return isStr(data.fullName, 2, 120) &&
+             isStr(data.mobile, 6, 20) &&
+             isStr(data.address, 2, 400) &&
+             isOptStr(data, 'vehicleNumber', 40) &&
+             isOptStr(data, 'vehicleDetails', 300) &&
+             isValidCategory(data.category) &&
+             isOptStr(data, 'notes', 1000) &&
+             isStr(data.createdByUid, 1, 128) &&
+             isStr(data.createdByName, 1, 100) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAgreementDraft(data) {
+      return isStr(data.title, 2, 120) &&
+             data.category in ['ALL', 'VEHICLE_MORTGAGE', 'PROPERTY_LOCK_KEY', 'PERSONAL_FINANCE', 'PRIVATE_FINANCE'] &&
+             isStr(data.bodyText, 1, 40000) &&
+             isStr(data.updatedByUid, 1, 128) &&
+             isStr(data.updatedByName, 1, 100) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAgreement(data) {
+      return isStr(data.customerId, 1, 128) &&
+             isStr(data.customerName, 2, 120) &&
+             isStr(data.mobile, 6, 20) &&
+             isOptStr(data, 'vehicleNumber', 40) &&
+             isValidCategory(data.category) &&
+             isStr(data.agreementDateKey, 8, 20) &&
+             isStr(data.draftTitle, 2, 120) &&
+             isStr(data.renderedText, 1, 50000) &&
+             isStr(data.employeeUid, 1, 128) &&
+             isStr(data.employeeName, 1, 100) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttendance(data) {
+      return isStr(data.employeeUid, 1, 128) &&
+             isStr(data.employeeName, 1, 100) &&
+             isStr(data.staffCode, 1, 30) &&
+             isStr(data.dateKey, 8, 12) &&
+             (!('inTime' in data) || isValidTimestamp(data.inTime)) &&
+             (!('outTime' in data) || isValidTimestamp(data.outTime)) &&
+             isOptStr(data, 'inTimeText', 30) &&
+             isOptStr(data, 'outTimeText', 30) &&
+             data.workingMinutes is int && data.workingMinutes >= 0 && data.workingMinutes <= 1440 &&
+             data.status in ['IN', 'OUT', 'CORRECTED'] &&
+             data.lateArrival is bool &&
+             isOptStr(data, 'correctionNote', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMarketingVisit(data) {
+      return isStr(data.employeeUid, 1, 128) &&
+             isStr(data.employeeName, 1, 100) &&
+             isStr(data.staffCode, 1, 30) &&
+             isStr(data.shopName, 2, 140) &&
+             isOptStr(data, 'contactPerson', 100) &&
+             isOptStr(data, 'mobile', 20) &&
+             data.mobileConsent is bool &&
+             isStr(data.area, 2, 100) &&
+             isStr(data.address, 2, 400) &&
+             isStr(data.visitDateKey, 8, 12) &&
+             isStr(data.visitTimeText, 3, 25) &&
+             isStr(data.purpose, 2, 200) &&
+             isOptStr(data, 'discussionNotes', 1500) &&
+             data.followUpRequired is bool &&
+             isOptStr(data, 'followUpDateKey', 12) &&
+             isOptStr(data, 'photoBase64', 450000) &&
+             (!('photoMime' in data) || data.photoMime in ['image/jpeg', 'image/png', '']) &&
+             isOptInt(data, 'photoSizeBytes', 0, 350000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEnquiry(data) {
+      return isStr(data.customerName, 2, 120) &&
+             isStr(data.mobile, 6, 20) &&
+             isValidCategory(data.serviceCategory) &&
+             isStr(data.enquiryDateKey, 8, 12) &&
+             isOptStr(data, 'followUpDateKey', 12) &&
+             isOptStr(data, 'notes', 1000) &&
+             isOptStr(data, 'assignedToUid', 128) &&
+             isOptStr(data, 'assignedToName', 100) &&
+             isStr(data.employeeUid, 1, 128) &&
+             data.status in ['NEW', 'FOLLOW_UP', 'CONVERTED', 'NOT_INTERESTED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPayment(data) {
+      return isStr(data.receiptNo, 2, 40) &&
+             isStr(data.customerId, 1, 128) &&
+             isStr(data.customerName, 2, 120) &&
+             isStr(data.mobile, 6, 20) &&
+             (data.amountReceived is number && data.amountReceived > 0 && data.amountReceived <= 100000000) &&
+             isStr(data.paymentDateKey, 8, 12) &&
+             data.paymentMode in ['CASH', 'UPI', 'BANK_TRANSFER', 'OTHER'] &&
+             isOptStr(data, 'referenceNo', 100) &&
+             isOptStr(data, 'notes', 1000) &&
+             isStr(data.employeeUid, 1, 128) &&
+             isStr(data.employeeName, 1, 100) &&
+             data.verificationStatus in ['PENDING', 'VERIFIED', 'FLAGGED'] &&
+             isOptStr(data, 'verifiedByName', 100) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotification(data) {
+      return isStr(data.type, 2, 50) &&
+             isStr(data.title, 2, 120) &&
+             isStr(data.message, 2, 500) &&
+             isStr(data.employeeUid, 1, 128) &&
+             isStr(data.employeeName, 1, 100) &&
+             data.recipientRole in ['ADMIN', 'EMPLOYEE'] &&
+             isOptStr(data, 'recipientUid', 128) &&
+             isOptStr(data, 'referenceId', 128) &&
+             isOptStr(data, 'eventTimeText', 40) &&
+             data.read is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return isStr(data.actorUid, 1, 128) &&
+             isStr(data.actorName, 1, 100) &&
+             isValidRole(data.actorRole) &&
+             isStr(data.action, 2, 80) &&
+             isStr(data.entityType, 2, 50) &&
+             isStr(data.entityId, 1, 128) &&
+             isStr(data.summary, 2, 600) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidBackup(data) {
+      return isStr(data.backupLabel, 2, 120) &&
+             data.action in ['EXPORT', 'RESTORE'] &&
+             data.recordCount is int && data.recordCount >= 0 && data.recordCount <= 1000000 &&
+             isStr(data.actorUid, 1, 128) &&
+             isStr(data.actorName, 1, 100) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- 1. Organization Config (First-Time Owner Bootstrap Lock) ---
+    match /org_config/{configId} {
+      allow get: if isSignedIn() && configId == 'main';
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       configId == 'main' &&
+                       isValidOrgConfig(incoming()) &&
+                       !exists(/databases/$(database)/documents/org_config/main) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['orgName', 'publicName', 'contactPhone', 'ownerUid', 'ownerEmail', 'setupComplete', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['orgName', 'publicName', 'contactPhone', 'ownerUid', 'ownerEmail', 'setupComplete', 'officeStartHour', 'officeStartMinute', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       configId == 'main' &&
+                       isValidOrgConfig(incoming()) &&
+                       isAdmin() &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['orgName', 'publicName', 'contactPhone', 'officeStartHour', 'officeStartMinute', 'setupComplete', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- 2. Staff Directory / Pre-Registered Accounts (Admin 2 & 5 Employees) ---
+    match /staff_directory/{inviteKey} {
+      allow get: if isValidId(inviteKey) && (
+        isAdmin() ||
+        (isSignedIn() && resource != null && isVerifiedEmail(resource.data.email))
+      );
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(inviteKey) &&
+                       isValidStaffDirectory(incoming()) &&
+                       incoming().keys().hasAll(['staffCode', 'fullName', 'username', 'email', 'role', 'fieldEmployee', 'canGenerateAgreement', 'canEditOwnVisits', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['staffCode', 'fullName', 'username', 'email', 'phone', 'role', 'designation', 'fieldEmployee', 'canGenerateAgreement', 'canEditOwnVisits', 'active', 'linkedUid', 'notes', 'createdAt', 'updatedAt']) &&
+                       isAdmin();
+      allow update: if isSignedIn() &&
+                       isValidId(inviteKey) &&
+                       isValidStaffDirectory(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['staffCode', 'fullName', 'username', 'email', 'phone', 'role', 'designation', 'fieldEmployee', 'canGenerateAgreement', 'canEditOwnVisits', 'active', 'linkedUid', 'notes', 'updatedAt'])) ||
+                         (isVerifiedEmail(existing().email) &&
+                          incoming().linkedUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(inviteKey);
+    }
+
+    // --- 3. Active Members (Bound to Firebase Auth UID) ---
+    match /members/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(uid) &&
+                       isValidMember(incoming()) &&
+                       incoming().keys().hasAll(['uid', 'staffCode', 'fullName', 'username', 'email', 'role', 'fieldEmployee', 'canGenerateAgreement', 'canEditOwnVisits', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'inviteKey', 'staffCode', 'fullName', 'username', 'email', 'phone', 'role', 'designation', 'fieldEmployee', 'canGenerateAgreement', 'canEditOwnVisits', 'active', 'createdAt', 'updatedAt']) &&
+                       (
+                         // Branch A: First-time Owner setup bound atomically to /org_config/main
+                         (request.auth.uid == uid &&
+                          incoming().uid == request.auth.uid &&
+                          incoming().role == 'ADMIN' &&
+                          incoming().active == true &&
+                          existsAfter(/databases/$(database)/documents/org_config/main) &&
+                          getAfter(/databases/$(database)/documents/org_config/main).data.ownerUid == request.auth.uid) ||
+                         // Branch B: Authorized invite acceptance matching verified email
+                         (request.auth.uid == uid &&
+                          incoming().uid == request.auth.uid &&
+                          ('inviteKey' in incoming()) &&
+                          isValidId(incoming().inviteKey) &&
+                          exists(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)) &&
+                          isVerifiedEmail(get(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)).data.email) &&
+                          get(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)).data.active == true &&
+                          incoming().email == request.auth.token.email &&
+                          incoming().role == get(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)).data.role &&
+                          incoming().fieldEmployee == get(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)).data.fieldEmployee &&
+                          incoming().canGenerateAgreement == get(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)).data.canGenerateAgreement &&
+                          incoming().canEditOwnVisits == get(/databases/$(database)/documents/staff_directory/$(incoming().inviteKey)).data.canEditOwnVisits &&
+                          incoming().active == true)
+                       );
+      allow update: if isSignedIn() &&
+                       isValidId(uid) &&
+                       isValidMember(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['staffCode', 'fullName', 'username', 'phone', 'role', 'designation', 'fieldEmployee', 'canGenerateAgreement', 'canEditOwnVisits', 'active', 'updatedAt'])) ||
+                         (request.auth.uid == uid && isActiveMember() && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    // --- 4. Customers ---
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isAdmin() || (isActiveMember() && existing().createdByUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveMember() && existing().createdByUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(customerId) &&
+                       isValidCustomer(incoming()) &&
+                       isActiveMember() &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['fullName', 'mobile', 'address', 'category', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['fullName', 'mobile', 'address', 'vehicleNumber', 'vehicleDetails', 'category', 'notes', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(customerId) &&
+                       isValidCustomer(incoming()) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (isAdmin() || (isActiveMember() && existing().createdByUid == request.auth.uid)) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'mobile', 'address', 'vehicleNumber', 'vehicleDetails', 'category', 'notes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(customerId);
+    }
+
+    // --- 5. Agreement Drafts (Admin Master Templates) ---
+    match /agreement_drafts/{draftId} {
+      allow get: if isValidId(draftId) && isActiveMember();
+      allow list: if isActiveMember();
+      allow create: if isSignedIn() &&
+                       isValidId(draftId) &&
+                       isValidAgreementDraft(incoming()) &&
+                       isAdmin() &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['title', 'category', 'bodyText', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'category', 'bodyText', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(draftId) &&
+                       isValidAgreementDraft(incoming()) &&
+                       isAdmin() &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'bodyText', 'updatedByUid', 'updatedByName', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(draftId);
+    }
+
+    // --- 6. Generated Agreements ---
+    match /agreements/{agreementId} {
+      allow get: if isValidId(agreementId) && (isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(agreementId) &&
+                       isValidAgreement(incoming()) &&
+                       canGenerateAgreement() &&
+                       incoming().employeeUid == request.auth.uid &&
+                       incoming().keys().hasAll(['customerId', 'customerName', 'mobile', 'category', 'agreementDateKey', 'draftTitle', 'renderedText', 'employeeUid', 'employeeName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['customerId', 'customerName', 'mobile', 'vehicleNumber', 'category', 'agreementDateKey', 'draftTitle', 'renderedText', 'employeeUid', 'employeeName', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(agreementId) &&
+                       isValidAgreement(incoming()) &&
+                       isAdmin() &&
+                       incoming().employeeUid == existing().employeeUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'mobile', 'vehicleNumber', 'category', 'agreementDateKey', 'draftTitle', 'renderedText', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(agreementId);
+    }
+
+    // --- 7. Attendance IN/OUT ---
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && (isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(attendanceId) &&
+                       isValidAttendance(incoming()) &&
+                       isActiveMember() &&
+                       incoming().employeeUid == request.auth.uid &&
+                       incoming().status == 'IN' &&
+                       incoming().workingMinutes == 0 &&
+                       incoming().keys().hasAll(['employeeUid', 'employeeName', 'staffCode', 'dateKey', 'status', 'lateArrival', 'workingMinutes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['employeeUid', 'employeeName', 'staffCode', 'dateKey', 'inTime', 'outTime', 'inTimeText', 'outTimeText', 'workingMinutes', 'status', 'lateArrival', 'correctionNote', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(attendanceId) &&
+                       isValidAttendance(incoming()) &&
+                       incoming().employeeUid == existing().employeeUid &&
+                       incoming().dateKey == existing().dateKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Admin correction with audit note
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['inTime', 'outTime', 'inTimeText', 'outTimeText', 'workingMinutes', 'status', 'lateArrival', 'correctionNote', 'updatedAt'])) ||
+                         // Employee OUT transition only from IN -> OUT (no duplicate OUT)
+                         (isActiveMember() &&
+                          existing().employeeUid == request.auth.uid &&
+                          existing().status == 'IN' &&
+                          incoming().status == 'OUT' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['outTime', 'outTimeText', 'workingMinutes', 'status', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(attendanceId);
+    }
+
+    // --- 8. Marketing Field Visits ---
+    match /marketing_visits/{visitId} {
+      allow get: if isValidId(visitId) && (isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(visitId) &&
+                       isValidMarketingVisit(incoming()) &&
+                       isActiveMember() &&
+                       incoming().employeeUid == request.auth.uid &&
+                       incoming().keys().hasAll(['employeeUid', 'employeeName', 'staffCode', 'shopName', 'area', 'address', 'visitDateKey', 'visitTimeText', 'purpose', 'mobileConsent', 'followUpRequired', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['employeeUid', 'employeeName', 'staffCode', 'shopName', 'contactPerson', 'mobile', 'mobileConsent', 'area', 'address', 'visitDateKey', 'visitTimeText', 'purpose', 'discussionNotes', 'followUpRequired', 'followUpDateKey', 'photoBase64', 'photoMime', 'photoSizeBytes', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(visitId) &&
+                       isValidMarketingVisit(incoming()) &&
+                       incoming().employeeUid == existing().employeeUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (isAdmin() || (existing().employeeUid == request.auth.uid && canEditOwnVisits())) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'contactPerson', 'mobile', 'mobileConsent', 'area', 'address', 'purpose', 'discussionNotes', 'followUpRequired', 'followUpDateKey', 'photoBase64', 'photoMime', 'photoSizeBytes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(visitId);
+    }
+
+    // --- 9. New Customer Enquiries ---
+    match /enquiries/{enquiryId} {
+      allow get: if isValidId(enquiryId) && (
+        isAdmin() ||
+        (isActiveMember() && (existing().employeeUid == request.auth.uid || existing().assignedToUid == request.auth.uid))
+      );
+      allow list: if isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid) || (isActiveMember() && existing().assignedToUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(enquiryId) &&
+                       isValidEnquiry(incoming()) &&
+                       isActiveMember() &&
+                       incoming().employeeUid == request.auth.uid &&
+                       incoming().keys().hasAll(['customerName', 'mobile', 'serviceCategory', 'enquiryDateKey', 'employeeUid', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['customerName', 'mobile', 'serviceCategory', 'enquiryDateKey', 'followUpDateKey', 'notes', 'assignedToUid', 'assignedToName', 'employeeUid', 'status', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(enquiryId) &&
+                       isValidEnquiry(incoming()) &&
+                       incoming().employeeUid == existing().employeeUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'mobile', 'serviceCategory', 'followUpDateKey', 'notes', 'assignedToUid', 'assignedToName', 'status', 'updatedAt'])) ||
+                         (isActiveMember() &&
+                          (existing().employeeUid == request.auth.uid || existing().assignedToUid == request.auth.uid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['followUpDateKey', 'notes', 'status', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(enquiryId);
+    }
+
+    // --- 10. Payment Entries & Receipts ---
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveMember() && existing().employeeUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(paymentId) &&
+                       isValidPayment(incoming()) &&
+                       isActiveMember() &&
+                       incoming().employeeUid == request.auth.uid &&
+                       (isAdmin() || incoming().verificationStatus == 'PENDING') &&
+                       incoming().keys().hasAll(['receiptNo', 'customerId', 'customerName', 'mobile', 'amountReceived', 'paymentDateKey', 'paymentMode', 'employeeUid', 'employeeName', 'verificationStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['receiptNo', 'customerId', 'customerName', 'mobile', 'amountReceived', 'paymentDateKey', 'paymentMode', 'referenceNo', 'notes', 'employeeUid', 'employeeName', 'verificationStatus', 'verifiedByName', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(paymentId) &&
+                       isValidPayment(incoming()) &&
+                       isAdmin() &&
+                       incoming().employeeUid == existing().employeeUid &&
+                       incoming().receiptNo == existing().receiptNo &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['amountReceived', 'paymentMode', 'referenceNo', 'notes', 'verificationStatus', 'verifiedByName', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    // --- 11. In-App Notifications ---
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isAdmin() || (isActiveMember() && existing().recipientUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveMember() && existing().recipientUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       isValidNotification(incoming()) &&
+                       isActiveMember() &&
+                       incoming().employeeUid == request.auth.uid &&
+                       incoming().keys().hasAll(['type', 'title', 'message', 'employeeUid', 'employeeName', 'recipientRole', 'read', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['type', 'title', 'message', 'employeeUid', 'employeeName', 'recipientRole', 'recipientUid', 'referenceId', 'eventTimeText', 'read', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       isValidNotification(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().employeeUid == existing().employeeUid &&
+                       (isAdmin() || (isActiveMember() && existing().recipientUid == request.auth.uid)) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(notificationId);
+    }
+
+    // --- 12. Immutable Audit Logs ---
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       isValidAuditLog(incoming()) &&
+                       isActiveMember() &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().actorRole == memberData().role &&
+                       incoming().keys().hasAll(['actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    // --- 13. Backup Metadata Records ---
+    match /backups/{backupId} {
+      allow get: if isAdmin() && isValidId(backupId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(backupId) &&
+                       isValidBackup(incoming()) &&
+                       isAdmin() &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['backupLabel', 'action', 'recordCount', 'actorUid', 'actorName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['backupLabel', 'action', 'recordCount', 'actorUid', 'actorName', 'createdAt']);
+      allow update, delete: if false;
+    }
+  }
+}
